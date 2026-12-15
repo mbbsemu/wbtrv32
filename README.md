@@ -56,7 +56,7 @@ Originally developed as part of [The Major BBS Emulation Project](https://github
     - Obtain the pre-built `WBTRV32.DLL` package (which includes SQLite) from the [Releases](https://github.com/mbbsemu/wbtrv32/releases) section.
     - Alternatively, clone the repository and build from source.
 3. **Replace DLL**:
-    -   Copy the new `WBTRV32.DLL` along with with supporting files into your application's directory, replacing the original.
+    - Copy the new `WBTRV32.DLL` into your application's directory, replacing the original (SQLite is built directly into the DLL, so no extra runtime files are required).
 4. **Run Application**:
     -   Launch your application as usual.
     -   The DLL will handle data conversion and operations transparently.
@@ -64,17 +64,20 @@ Originally developed as part of [The Major BBS Emulation Project](https://github
 ## Usage
 - **First Run Data Conversion**:
     - On first access to an existing Btrieve v5/v6 file (e.g., `.DAT`), the DLL detects the Btrieve format and converts it in place to SQLite, keeping the original filename and extension.
-    - A backup copy of the original Btrieve file is saved beside it as `<filename>.<ext>.btrieve` (for example, `USERS.DAT` is backed up to `USERS.DAT.btrieve`).
+    - A backup copy of the original Btrieve file is saved beside it as `<filename>.<ext>.btrieve` (for example, `USERS.DAT` is backed up to `USERS.DAT.btrieve`). If a converted file is later replaced by another Btrieve file (e.g., from a module upgrade or restore), it is converted in place again and the previous `.btrieve` backup is overwritten.
     - Subsequent opens detect the SQLite header and open the file directly.
+- **Upgrading from 1.x**:
+    - Version 2.0.0 is a breaking change for existing deployments that kept live data in side-by-side `.db` files (such as `USERS.db` alongside `USERS.DAT`, or placeholder `.DAT` files created by 1.x).
+    - Before upgrading, cleanly stop your application and rename each `.db` file over its corresponding `.DAT` file (e.g., `USERS.db` → `USERS.DAT`, and similarly `NAME.EXT.db` → `NAME.EXT`). Otherwise 2.0.0 will ignore the `.db` file and either reconvert the older Btrieve `.DAT` or reject a 1.x placeholder `.DAT`.
 - **Application Operation**:
     - The application should function normally, with database operations redirected to SQLite.
     - No code changes are required in the application.
 - **Database Management**:
-    -   Use standard SQLite tools for database maintenance and inspection.
-    -   Backup the SQLite database regularly to prevent data loss.
+    - Use standard SQLite tools for database maintenance and inspection.
+    - Backup the SQLite database regularly to prevent data loss. Databases use SQLite WAL mode, so when backing up a live file while the application is running, either use SQLite's online backup API/command or copy the `-wal` and `-shm` sidecar files alongside the `.DAT` file.
 - **Logging**:
-    - Problems go to `wbtrv32.log` in the current directory (`/tmp/wbtrv32.log` outside Windows), after a first line naming the build and the program that loaded it. Logging uses the [Abseil logging library](https://abseil.io/docs/cpp/guides/logging); each line starts with its severity (`I`nfo, `W`arning, `E`rror), local date and time, thread and source line, e.g. `W 2026-10-22 11:08:37.573535 4242 wbtrv32.cpp:1788] [C:\BBSV10\BBSUSR.DAT]: handled Update [key 0], returned DuplicateKeyValue`. With a debugger attached on Windows, lines also go to its output window.
-    - Set how much with `LogLevel=` under `[wbtrv32]` in `wbtrv32.ini` in the current directory, or the `WBTRV32_LOGLEVEL` environment variable, which wins: `0` nothing, `1` problems only (the default), `2` every non-zero status, including the routine key not found (4), end of file (9) and short buffer (22), `3` every open as well.
+    - Problems and in-place Btrieve conversions (record count, backup filename, and any mismatch warnings) go to `wbtrv32.log` in the current directory (`/tmp/wbtrv32.log` outside Windows), after a first line naming the build and the program that loaded it. Logging uses the [Abseil logging library](https://abseil.io/docs/cpp/guides/logging); each line starts with its severity (`I`nfo, `W`arning, `E`rror), local date and time, thread and source line, e.g. `W 2026-10-22 11:08:37.573535 4242 wbtrv32.cpp:1788] [C:\BBSV10\BBSUSR.DAT]: handled Update [key 0], returned DuplicateKeyValue`. With a debugger attached on Windows, lines also go to its output window.
+    - Set how much with `LogLevel=` under `[wbtrv32]` in `wbtrv32.ini` in the current directory, or the `WBTRV32_LOGLEVEL` environment variable, which wins: `0` nothing, `1` problems and in-place conversions (the default), `2` every non-zero status, including the routine key not found (4), end of file (9) and short buffer (22), `3` every open as well.
 - **Debugging**:
     - On Windows, `DebugAttach=1` under `[wbtrv32]` in `wbtrv32.ini`, or the `WBTRV32_DEBUGATTACH=1` environment variable, pops up a message box when the DLL loads, so you can attach a debugger before it does anything else.
 - **Creating Databases from Description Files**:
@@ -149,7 +152,7 @@ Or target a specific test suite, e.g.:
 bazel test //vstudio/wbtrv32:tests
 bazel test //btrieve:tests
 ```
-Test data files (sample `.DAT`/`.DB` Btrieve databases) are provided in [`assets/`](assets/) and are pulled in automatically as test data by Bazel.
+Test data files (sample Btrieve `.DAT` and pre-converted SQLite `.DB` databases) are provided in [`assets/`](assets/) and are pulled in automatically as test data by Bazel.
 
 **Continuous Integration**: GitHub Actions builds and runs the test suite on Windows via MSBuild/`vstudio.sln` on every push and pull request to `main` (see [`.github/workflows/msbuild.yml`](.github/workflows/msbuild.yml)).
 
