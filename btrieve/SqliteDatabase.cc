@@ -1,6 +1,7 @@
 #include "SqliteDatabase.h"
 
 #include <atomic>
+#include <filesystem>
 #include <sstream>
 
 #include "BindableValue.h"
@@ -383,18 +384,24 @@ void SqliteDatabase::loadSqliteKeys() {
   }
 }
 
-#ifdef WIN32
-#define unlink _unlink
-#endif
-
 std::unique_ptr<RecordLoader> SqliteDatabase::create(
     const wchar_t *fileName, const BtrieveDatabase &database) {
   sqlite3 *db;
   int flags = SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_READWRITE | openFlags;
 
-  // remove the file if is exists since we're creating it anew
+  // remove the file (and any leftover WAL sidecars) if it exists since we're
+  // creating it anew
   if (fileName != nullptr) {
-    unlink(toStdString(fileName).c_str());
+    if ((openFlags & SQLITE_OPEN_MEMORY) == 0) {
+      const std::filesystem::path target(fileName);
+      std::error_code ec;
+      std::filesystem::remove(target, ec);
+      for (const wchar_t *suffix : {L"-wal", L"-shm"}) {
+        std::filesystem::path sidecar = target;
+        sidecar += suffix;
+        std::filesystem::remove(sidecar, ec);
+      }
+    }
     flags |= SQLITE_OPEN_CREATE;
   } else {
     flags |= SQLITE_OPEN_MEMORY;
@@ -615,50 +622,7 @@ void SqliteDatabase::rollbackTransaction() {
   }
 }
 
-// source_t is optional: databases converted before it existed, and those made
-// by Create, have none. Readers that don't know it ignore it, so adding it
-// needs no version change.
-std::optional<SourceFingerprint> SqliteDatabase::getSourceFingerprint() {
-  {
-    SqlitePreparedStatement command(
-        database,
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND "
-        "name = 'source_t'");
-    if (!command.executeReader()->read()) {
-      return std::nullopt;
-    }
-  }
-
-  SqlitePreparedStatement command(database,
-                                  "SELECT size, modified, hash FROM source_t");
-  std::unique_ptr<SqliteReader> reader = command.executeReader();
-  if (!reader->read()) {
-    return std::nullopt;
-  }
-  return SourceFingerprint{reader->getInt64(0), reader->getInt64(1),
-                           reader->getInt64(2)};
-}
-
-void SqliteDatabase::setSourceFingerprint(
-    const SourceFingerprint &fingerprint) {
-  SqlitePreparedStatement(database,
-                          "CREATE TABLE IF NOT EXISTS source_t(size INTEGER "
-                          "NOT NULL, modified INTEGER NOT NULL, hash INTEGER "
-                          "NOT NULL)")
-      .execute();
-  SqlitePreparedStatement(database, "DELETE FROM source_t").execute();
-
-  SqlitePreparedStatement command(
-      database,
-      "INSERT INTO source_t(size, modified, hash) VALUES(@size, @modified, "
-      "@hash)");
-  command.bindParameter(1, BindableValue(fingerprint.size));
-  command.bindParameter(2, BindableValue(fingerprint.modified));
-  command.bindParameter(3, BindableValue(fingerprint.hash));
-  command.execute();
-}
-
-// owner_t, like source_t, is optional and needs no version change.
+// owner_t is optional and needs no version change.
 std::optional<OwnerInfo> SqliteDatabase::getOwner() {
   {
     SqlitePreparedStatement command(

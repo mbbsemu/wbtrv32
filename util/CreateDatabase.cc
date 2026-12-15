@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <string>
 
-#include "btrieve/BtrieveDriver.h"
 #include "btrieve/ErrorCode.h"
 #include "btrieve/OperationCode.h"
 #include "util/BcrParser.h"
@@ -29,10 +28,8 @@ static int usage(const char *program) {
           "\n"
           "Creates an empty wbtrv32 database described by a Btrieve "
           "description\n"
-          "(.BCR) file. The database is written next to outputFile with a "
-          ".db\n"
-          "extension. Fails if the file already exists unless --overwrite "
-          "is given.\n",
+          "(.BCR) file, written directly to outputFile. Fails if the file\n"
+          "already exists unless --overwrite is given.\n",
           program);
   return 2;
 }
@@ -84,7 +81,6 @@ int main(int argc, const char **argv) {
     return 1;
   }
 
-  printf("Created %s\n",
-         btrieve::sqlPathFor(outputFile, L"db").string().c_str());
+  printf("Created %s\n", outputFile);
   return 0;
 }

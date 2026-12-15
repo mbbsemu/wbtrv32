@@ -234,9 +234,6 @@ bool attach(HMODULE self) {
 
   hAuthoritative =
       loadImplementation(dir + "authoritative\\WBTRV32.DLL", &authoritative);
-  // stock Btrieve writes the .DATs here, so they never match what the .DBs
-  // were converted from; stop the comparative side reconverting on every open
-  SetEnvironmentVariableA("WBTRV32_DAT_TRACKING", "0");
   hComparative =
       loadImplementation(dir + "comparative\\WBTRV32.DLL", &comparative);
   return hAuthoritative != NULL && hComparative != NULL;
@@ -571,10 +568,26 @@ extern "C" int __stdcall BTRCALL(WORD wOperation, LPVOID lpPositionBlock,
               readable);
     }
   }
-  std::unique_ptr<BYTE[]> comparativeKey(
-      lpKeyBuffer != nullptr && bKeyLength > 0 ? new BYTE[bKeyLength]
-                                               : nullptr);
-  if (comparativeKey) {
+  BYTE comparativeKeyLength = bKeyLength;
+  std::unique_ptr<BYTE[]> comparativeKey;
+  if ((op == Open || op == Create) && posBlock != nullptr &&
+      *posBlock->filename != '\0') {
+    // Give the comparative side its own shadow file so in-place SQLite
+    // conversion and writes never clobber stock Btrieve's file.
+    std::string shadowPath = std::string(posBlock->filename) + ".comparative";
+    if (op == Open &&
+        GetFileAttributesA(shadowPath.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesA(posBlock->filename) != INVALID_FILE_ATTRIBUTES) {
+      CopyFileA(posBlock->filename, shadowPath.c_str(), TRUE);
+    }
+    const size_t keySize = max(static_cast<size_t>(bKeyLength),
+                               shadowPath.size() + 1);
+    comparativeKey.reset(new BYTE[keySize]());
+    memcpy(comparativeKey.get(), shadowPath.c_str(), shadowPath.size() + 1);
+    comparativeKeyLength =
+        static_cast<BYTE>(min(static_cast<size_t>(255), keySize));
+  } else if (lpKeyBuffer != nullptr && bKeyLength > 0) {
+    comparativeKey.reset(new BYTE[bKeyLength]);
     safeCopy(comparativeKey.get(), lpKeyBuffer, bKeyLength);
   }
 
@@ -613,7 +626,7 @@ extern "C" int __stdcall BTRCALL(WORD wOperation, LPVOID lpPositionBlock,
         wOperation, posBlock == nullptr ? nullptr : posBlock->comparative,
         comparativeData.get(),
         lpdwDataBufferLength == nullptr ? nullptr : &comparativeLength,
-        comparativeKey.get(), bKeyLength, sbKeyNumber);
+        comparativeKey.get(), comparativeKeyLength, sbKeyNumber);
   };
   auto callAuthoritative = [&]() {
     return authoritative(

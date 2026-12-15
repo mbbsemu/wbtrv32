@@ -9,8 +9,18 @@ int main(int argc, const char **argv) {
 
     btrieve::BtrieveDriver driver(std::make_unique<btrieve::SqliteDatabase>());
     try {
-      driver.open(btrieve::toWideString(argv[i]).c_str());
-      printf("Successfully opened %s\n", argv[i]);
+      btrieve::BtrieveError error =
+          driver.open(btrieve::toWideString(argv[i]).c_str());
+      if (error != btrieve::BtrieveError::Success) {
+        fprintf(stderr, "Failed to open %s: %s (%d)\n", argv[i],
+                btrieve::errorToString(error), error);
+      } else if (const auto &conversion = driver.getLastConversion()) {
+        printf("Converted %s in place (%u records, backup %s)\n", argv[i],
+               conversion->recordCount,
+               btrieve::toStdString(conversion->backupPath).c_str());
+      } else {
+        printf("Successfully opened %s\n", argv[i]);
+      }
     } catch (btrieve::BtrieveException &ex) {
       fprintf(stderr, "Error while parsing %s: %s\n", argv[i],
               ex.getErrorMessage().c_str());

@@ -21,8 +21,6 @@ class SqliteDatabase : public SqlDatabase {
 
   virtual ~SqliteDatabase() { close(); }
 
-  virtual const wchar_t *getFileExtension() override { return _TEXT("db"); };
-
   virtual BtrieveError open(const wchar_t *fileName,
                             OpenMode openMode = OpenMode::Normal) override;
 
@@ -30,11 +28,6 @@ class SqliteDatabase : public SqlDatabase {
       const wchar_t *fileName, const BtrieveDatabase &database) override;
 
   virtual void close() override;
-
-  virtual std::optional<SourceFingerprint> getSourceFingerprint() override;
-
-  virtual void setSourceFingerprint(
-      const SourceFingerprint &fingerprint) override;
 
   virtual std::optional<OwnerInfo> getOwner() override;
 

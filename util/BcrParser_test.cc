@@ -28,7 +28,7 @@ namespace {
 class BcrParserTest : public TestBase {
  protected:
   // Creates the database described by `description` at <temp>/<name>.dat
-  // and opens the resulting <temp>/<name>.db.
+  // and opens it directly.
   void createAndOpen(const bcr::Description &description, const char *name,
                      BtrieveDriver &driver) {
     std::filesystem::path path(tempPath->getTempPath());
@@ -42,7 +42,6 @@ class BcrParserTest : public TestBase {
                       &dwDataBufferLength, fileName.data(), 0, -1),
               BtrieveError::Success);
 
-    path.replace_extension("db");
     ASSERT_EQ(driver.open(toWideString(path).c_str()), BtrieveError::Success);
   }
 

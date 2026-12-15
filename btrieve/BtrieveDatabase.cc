@@ -579,8 +579,19 @@ void BtrieveDatabase::from(FILE* f) {
   std::vector<char> acs;
 
   fseek_s(f, 0, SEEK_END);
-  fileLength = ftell(f);
+  long length = ftell(f);
+  if (length < 0) {
+    throw BtrieveException(BtrieveError::IOError,
+                           "Failed to determine file length, errno=%d", errno);
+  }
+  fileLength = static_cast<unsigned int>(length);
   fseek_s(f, 0, SEEK_SET);
+
+  if (fileLength < sizeof(firstPage)) {
+    throw BtrieveException(
+        BtrieveError::NotBtrieveFile,
+        "File is too small to be a Btrieve database (%u bytes)", fileLength);
+  }
 
   fread_s(firstPage, sizeof(firstPage), f);
 

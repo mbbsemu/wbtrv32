@@ -71,6 +71,8 @@ TEST_F(BtrieveDriverTest, MultithreadMutexingEnabled) {
 
 TEST_F(BtrieveDriverTest, LoadsAndConverts) {
   std::string convertedDbPath;
+  std::filesystem::path backupPath;
+  std::vector<uint8_t> originalBytes;
 
   {
     std::string acsName;
@@ -78,20 +80,33 @@ TEST_F(BtrieveDriverTest, LoadsAndConverts) {
     BtrieveDriver driver(std::make_unique<SqliteDatabase>());
 
     auto mbbsEmuDat = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
-    driver.open(mbbsEmuDat.c_str());
+    {
+      std::ifstream orig(std::filesystem::path(mbbsEmuDat), std::ios::binary);
+      originalBytes.assign(std::istreambuf_iterator<char>(orig),
+                           std::istreambuf_iterator<char>());
+    }
 
-    std::filesystem::path dbPath(mbbsEmuDat);
-    dbPath.remove_filename();
-    dbPath /= "MBBSEMU.db";
-    convertedDbPath = fromPath(dbPath);
+    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
+    ASSERT_TRUE(driver.getLastConversion().has_value());
+    EXPECT_EQ(driver.getLastConversion()->recordCount, 4u);
+    EXPECT_TRUE(driver.getLastConversion()->warning.empty());
 
-#ifdef WIN32
-    ASSERT_NE(GetFileAttributesA(convertedDbPath.c_str()),
-              INVALID_FILE_ATTRIBUTES);
-#else
-    struct stat statbuf;
-    ASSERT_EQ(stat(dbPath.c_str(), &statbuf), 0);
-#endif
+    std::filesystem::path datPath(mbbsEmuDat);
+    convertedDbPath = fromPath(datPath);
+    backupPath = backupPathFor(datPath);
+    EXPECT_EQ(driver.getLastConversion()->backupPath, backupPath);
+
+    std::filesystem::path legacyDbPath = datPath;
+    legacyDbPath.replace_extension("db");
+    EXPECT_FALSE(std::filesystem::exists(legacyDbPath));
+    ASSERT_TRUE(std::filesystem::exists(backupPath));
+
+    {
+      std::ifstream backup(backupPath, std::ios::binary);
+      std::vector<uint8_t> backupBytes((std::istreambuf_iterator<char>(backup)),
+                                       std::istreambuf_iterator<char>());
+      EXPECT_EQ(backupBytes, originalBytes);
+    }
 
     EXPECT_EQ(driver.getRecordLength(), 74u);
     EXPECT_FALSE(driver.isVariableLengthRecords());
@@ -476,22 +491,32 @@ TEST_F(BtrieveDriverTest, GetRecordCount) {
   ASSERT_EQ(driver.getRecordCount(), 4u);
 }
 
-// Once a .DAT has been converted, the .DB is the live copy of the data. A
-// .DAT that is later touched, restored from backup, or re-shipped by a module
-// installer must never cause the .DB (and everything written to it) to be
-// thrown away.
-TEST_F(BtrieveDriverTest, NewerDatDoesNotReplaceExistingDb) {
+static std::vector<uint8_t> readAllBytes(const std::filesystem::path &path) {
+  std::ifstream file(path, std::ios::binary);
+  return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
+                              std::istreambuf_iterator<char>());
+}
+
+// Once a .DAT has been converted in place, reopening it detects the SQLite
+// header directly, keeps live changes, and leaves the .btrieve backup alone.
+TEST_F(BtrieveDriverTest, ReopeningConvertedDatUsesSqliteAndLeavesBackupAlone) {
   auto mbbsEmuDat = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
+  const auto originalBytes = readAllBytes(mbbsEmuDat);
+  const auto backup = backupPathFor(mbbsEmuDat);
 
   {
     BtrieveDriver driver(std::make_unique<SqliteDatabase>());
     ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
+    ASSERT_TRUE(driver.getLastConversion().has_value());
     ASSERT_EQ(driver.getRecordCount(), 4u);
 
-    // Live data now differs from the .DAT.
+    // Live data now differs from the original Btrieve file.
     ASSERT_EQ(driver.deleteAll(), BtrieveError::Success);
     ASSERT_EQ(driver.getRecordCount(), 0u);
   }
+
+  ASSERT_TRUE(std::filesystem::exists(backup));
+  EXPECT_EQ(readAllBytes(backup), originalBytes);
 
   std::filesystem::last_write_time(
       mbbsEmuDat, std::filesystem::file_time_type::clock::now() +
@@ -499,156 +524,125 @@ TEST_F(BtrieveDriverTest, NewerDatDoesNotReplaceExistingDb) {
 
   BtrieveDriver driver(std::make_unique<SqliteDatabase>());
   ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-  ASSERT_EQ(driver.getRecordCount(), 0u);
+  EXPECT_FALSE(driver.getLastConversion().has_value());
+  EXPECT_EQ(driver.getRecordCount(), 0u);
+  EXPECT_EQ(readAllBytes(backup), originalBytes);
 }
 
-// Puts a different Btrieve file (MBMGEPLT.DAT, 22 records) where dat is, with
-// a newer timestamp, as a module upgrade would.
-static void replaceWithDifferentDat(TempPath &tempPath,
-                                    const std::filesystem::path &dat) {
-  auto other = tempPath.copyToTempPath("assets/MBMGEPLT.DAT");
-  std::filesystem::copy_file(other, dat,
+// Replacing a converted SQLite .DAT with a different Btrieve file (e.g., v6
+// MBMGEPLT.DAT from a module upgrade or restore) converts the new file in
+// place and overwrites <filename>.<ext>.btrieve with the new Btrieve backup.
+TEST_F(BtrieveDriverTest, ReplacedWithDifferentBtrieveDatReconvertsInPlace) {
+  auto datPath = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
+  const auto backup = backupPathFor(datPath);
+
+  {
+    BtrieveDriver driver(std::make_unique<SqliteDatabase>());
+    ASSERT_EQ(driver.open(datPath.c_str()), BtrieveError::Success);
+    ASSERT_EQ(driver.deleteAll(), BtrieveError::Success);
+  }
+  ASSERT_TRUE(std::filesystem::exists(backup));
+
+  auto other = tempPath->copyToTempPath("assets/MBMGEPLT.DAT");
+  const auto otherBytes = readAllBytes(other);
+  std::filesystem::copy_file(other, datPath,
                              std::filesystem::copy_options::overwrite_existing);
   std::filesystem::remove(other);
-  std::filesystem::last_write_time(
-      dat, std::filesystem::file_time_type::clock::now() +
-               std::chrono::hours(1));
-}
-
-// Every database moved aside into the archive folder beside dat.
-static std::vector<std::filesystem::path> retiredDatabases(
-    const std::filesystem::path &dat) {
-  std::vector<std::filesystem::path> ret;
-  const auto folder = archiveFolder(dat);
-  if (!std::filesystem::exists(folder)) {
-    return ret;
-  }
-  for (const auto &entry :
-       std::filesystem::recursive_directory_iterator(folder)) {
-    const auto extension = entry.path().extension().string();
-    if (extension == ".DB" || extension == ".db") {
-      ret.push_back(entry.path());
-    }
-  }
-  return ret;
-}
-
-static std::string readConversionLog(const std::filesystem::path &dat) {
-  std::ifstream log(archiveFolder(dat) / "CONVERSIONS.LOG");
-  return std::string(std::istreambuf_iterator<char>(log),
-                     std::istreambuf_iterator<char>());
-}
-
-// A .DAT with different contents from the one the .DB was converted from (a
-// module upgrade, a restore) replaces the data, as it would under stock
-// Btrieve, but the old .DB is kept.
-TEST_F(BtrieveDriverTest, ChangedDatIsConvertedAndOldDbKept) {
-  auto mbbsEmuDat = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
 
   {
     BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-    ASSERT_EQ(driver.deleteAll(), BtrieveError::Success);
-  }
-
-  replaceWithDifferentDat(*tempPath, mbbsEmuDat);
-
-  {
-    BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
+    ASSERT_EQ(driver.open(datPath.c_str()), BtrieveError::Success);
+    ASSERT_TRUE(driver.getLastConversion().has_value());
+    EXPECT_EQ(driver.getLastConversion()->recordCount, 22u);
     EXPECT_EQ(driver.getRecordCount(), 22u);
   }
+  EXPECT_EQ(readAllBytes(backup), otherBytes);
 
-  auto retired = retiredDatabases(mbbsEmuDat);
-  ASSERT_EQ(retired.size(), 1u);
+  // Opening again detects SQLite and keeps live changes.
   {
     BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-    ASSERT_EQ(driver.open(toWideString(retired[0]).c_str()), BtrieveError::Success);
-    EXPECT_EQ(driver.getRecordCount(), 0u);
-  }
-  EXPECT_NE(readConversionLog(mbbsEmuDat).find(
-                "MBBSEMU.DAT has changed and was converted (22 records)"),
-            std::string::npos);
-
-  // converted once: opening again keeps the live data
-  {
-    BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
+    ASSERT_EQ(driver.open(datPath.c_str()), BtrieveError::Success);
+    EXPECT_FALSE(driver.getLastConversion().has_value());
     ASSERT_EQ(driver.deleteAll(), BtrieveError::Success);
   }
   BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-  ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
+  ASSERT_EQ(driver.open(datPath.c_str()), BtrieveError::Success);
+  EXPECT_FALSE(driver.getLastConversion().has_value());
   EXPECT_EQ(driver.getRecordCount(), 0u);
-  EXPECT_EQ(retiredDatabases(mbbsEmuDat).size(), 1u);
+  EXPECT_EQ(readAllBytes(backup), otherBytes);
 }
 
-// A .DB from before fingerprints were kept can't say which .DAT it came from,
-// so the .DAT beside it is taken as its source rather than reconverted.
-TEST_F(BtrieveDriverTest, DbWithoutFingerprintAdoptsDat) {
-  auto mbbsEmuDb = tempPath->copyToTempPath("assets/MBBSEMU.DB");
-  auto mbbsEmuDat = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
-  replaceWithDifferentDat(*tempPath, mbbsEmuDat);
+// Non-Btrieve, corrupt, or short/empty files are rejected without modifying
+// the file or creating a .btrieve backup or leftover temp files.
+TEST_F(BtrieveDriverTest, NonBtrieveAndShortFilesLeftUntouched) {
+  for (const auto &[name, content] :
+       std::vector<std::pair<const char *, std::string>>{
+           {"JUNK.DAT", std::string(4096, 'x')},
+           {"EMPTY.DAT", std::string()},
+           {"SHORT.DAT", "hello world"}}) {
+    std::filesystem::path path(tempPath->getTempPath());
+    path /= name;
+    {
+      std::ofstream out(path, std::ios::binary | std::ios::trunc);
+      out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
 
-  {
     BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-    EXPECT_EQ(driver.getRecordCount(), 4u);
+    try {
+      BtrieveError err = driver.open(toWideString(path).c_str());
+      EXPECT_EQ(err, BtrieveError::NotBtrieveFile) << name;
+    } catch (const BtrieveException &ex) {
+      EXPECT_EQ(ex.getError(), BtrieveError::NotBtrieveFile) << name;
+    }
+    EXPECT_FALSE(driver.getLastConversion().has_value());
+    EXPECT_FALSE(std::filesystem::exists(backupPathFor(path))) << name;
+    std::filesystem::path tmp = path;
+    tmp += ".sqlite.tmp";
+    EXPECT_FALSE(std::filesystem::exists(tmp)) << name;
+    EXPECT_EQ(readAllBytes(path),
+              std::vector<uint8_t>(content.begin(), content.end()))
+        << name;
   }
-  EXPECT_TRUE(retiredDatabases(mbbsEmuDat).empty());
+}
 
-  // adopted, so a later change is recognized
-  // copies over mbbsEmuDat
-  auto original = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
-  std::filesystem::last_write_time(
-      original, std::filesystem::file_time_type::clock::now() +
-                    std::chrono::hours(2));
+TEST_F(BtrieveDriverTest, MissingFileReturnsFileNotFound) {
+  std::filesystem::path path(tempPath->getTempPath());
+  path /= "DOESNOTEXIST.DAT";
+
   BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-  ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
+  EXPECT_EQ(driver.open(toWideString(path).c_str()),
+            BtrieveError::FileNotFound);
+  EXPECT_FALSE(std::filesystem::exists(path));
+  EXPECT_FALSE(std::filesystem::exists(backupPathFor(path)));
+}
+
+TEST_F(BtrieveDriverTest, ReadOnlyOpenConvertsBtrieveInPlaceAndEnforcesReadOnly) {
+  auto datPath = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
+  const auto originalBytes = readAllBytes(datPath);
+
+  BtrieveDriver driver(std::make_unique<SqliteDatabase>());
+  ASSERT_EQ(driver.open(datPath.c_str(), OpenMode::ReadOnly),
+            BtrieveError::Success);
+  ASSERT_TRUE(driver.getLastConversion().has_value());
   EXPECT_EQ(driver.getRecordCount(), 4u);
-  EXPECT_EQ(retiredDatabases(mbbsEmuDat).size(), 1u);
+  EXPECT_EQ(readAllBytes(backupPathFor(datPath)), originalBytes);
+
+  ASSERT_EQ(driver.performOperation(-1, std::basic_string_view<uint8_t>(),
+                                    OperationCode::StepFirst),
+            BtrieveError::Success);
+  EXPECT_NE(driver.performOperation(-1, std::basic_string_view<uint8_t>(),
+                                    OperationCode::Delete),
+            BtrieveError::Success);
+  EXPECT_EQ(driver.getRecordCount(), 4u);
 }
 
-// A replacement .DAT that can't be converted leaves the old .DB in use.
-TEST_F(BtrieveDriverTest, UnconvertibleDatKeepsExistingDb) {
-  auto mbbsEmuDat = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
-
-  {
-    BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-    ASSERT_EQ(driver.deleteAll(), BtrieveError::Success);
-  }
-
-  {
-    std::ofstream junk(std::filesystem::path(mbbsEmuDat),
-                       std::ios::binary | std::ios::trunc);
-    junk << std::string(4096, 'x');
-  }
-
+TEST_F(BtrieveDriverTest, PreexistingSqliteFileCreatesNoBackup) {
+  auto dbPath = tempPath->copyToTempPath("assets/MBBSEMU.DB");
   BtrieveDriver driver(std::make_unique<SqliteDatabase>());
-  ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-  EXPECT_EQ(driver.getRecordCount(), 0u);
-  EXPECT_TRUE(retiredDatabases(mbbsEmuDat).empty());
-  EXPECT_NE(readConversionLog(mbbsEmuDat).find("kept the previous MBBSEMU."),
-            std::string::npos);
-}
-
-// With tracking off (the parity shim, where stock Btrieve writes the .DATs),
-// the .DB always wins.
-TEST_F(BtrieveDriverTest, ChangedDatIgnoredWhenTrackingOff) {
-  auto mbbsEmuDat = tempPath->copyToTempPath("assets/MBBSEMU.DAT");
-
-  {
-    BtrieveDriver driver(std::make_unique<SqliteDatabase>(), false);
-    ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-    ASSERT_EQ(driver.deleteAll(), BtrieveError::Success);
-  }
-
-  replaceWithDifferentDat(*tempPath, mbbsEmuDat);
-
-  BtrieveDriver driver(std::make_unique<SqliteDatabase>(), false);
-  ASSERT_EQ(driver.open(mbbsEmuDat.c_str()), BtrieveError::Success);
-  EXPECT_EQ(driver.getRecordCount(), 0u);
-  EXPECT_TRUE(retiredDatabases(mbbsEmuDat).empty());
+  ASSERT_EQ(driver.open(dbPath.c_str()), BtrieveError::Success);
+  EXPECT_FALSE(driver.getLastConversion().has_value());
+  EXPECT_FALSE(std::filesystem::exists(backupPathFor(dbPath)));
+  EXPECT_EQ(driver.getRecordCount(), 4u);
 }
 
 TEST_F(BtrieveDriverTest, DeleteAll) {
@@ -2110,11 +2104,8 @@ TEST_F(BtrieveDriverTest, SeekByKeyDuplicatesOrderedByPositionWithoutIndex) {
     ASSERT_EQ(driver.open(dat.c_str()), BtrieveError::Success);
   }
 
-  std::filesystem::path dbPath(dat);
-  dbPath.replace_extension("db");
-
   sqlite3 *db;
-  ASSERT_EQ(sqlite3_open_v2(fromPath(dbPath).c_str(), &db,
+  ASSERT_EQ(sqlite3_open_v2(fromPath(std::filesystem::path(dat)).c_str(), &db,
                             SQLITE_OPEN_READWRITE, nullptr),
             SQLITE_OK);
   ASSERT_EQ(sqlite3_exec(db, "DROP INDEX key_2_index", nullptr, nullptr,
@@ -4133,13 +4124,12 @@ TEST_F(BtrieveDriverTest, UniqueKeyHoldsTrueNulls) {
                  "key_0_1) WHERE key_0_0 = 0"}));
 }
 
-TEST(BtrieveDriver, SqlPathForGivesEachExtensionItsOwnDatabase) {
-  auto expect = [](const wchar_t *btrieveFile, const wchar_t *database) {
-    EXPECT_EQ(sqlPathFor(btrieveFile, L"db"), std::filesystem::path(database));
+TEST(BtrieveDriver, BackupPathForAppendsBtrieveExtension) {
+  auto expect = [](const wchar_t *btrieveFile, const wchar_t *backup) {
+    EXPECT_EQ(backupPathFor(btrieveFile), std::filesystem::path(backup));
   };
-  expect(L"DIR/NAME.DAT", L"DIR/NAME.db");
-  expect(L"DIR/NAME.dat", L"DIR/NAME.db");
-  expect(L"DIR/NAME", L"DIR/NAME.db");
-  expect(L"DIR/NAME.DB", L"DIR/NAME.db");
-  expect(L"DIR/NAME.MST", L"DIR/NAME.MST.db");
+  expect(L"DIR/NAME.DAT", L"DIR/NAME.DAT.btrieve");
+  expect(L"DIR/NAME.dat", L"DIR/NAME.dat.btrieve");
+  expect(L"DIR/NAME.MST", L"DIR/NAME.MST.btrieve");
+  expect(L"DIR/NAME", L"DIR/NAME.btrieve");
 }
