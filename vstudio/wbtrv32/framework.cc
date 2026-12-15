@@ -15,8 +15,7 @@ int wbtrv32::readSetting(const char *name, int defaultValue, int minimum,
         static_cast<char>(toupper(static_cast<unsigned char>(*c)));
   }
 #ifdef WIN32
-  // as in trackSourceFiles() (wbtrv32.cpp), the CRT's getenv copy may miss a
-  // value set with SetEnvironmentVariable
+  // the CRT's getenv copy may miss a value set with SetEnvironmentVariable
   char fromEnvironment[16];
   const DWORD length =
       GetEnvironmentVariableA(environmentName.c_str(), fromEnvironment,

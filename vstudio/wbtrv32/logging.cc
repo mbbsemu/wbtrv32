@@ -90,6 +90,8 @@ LogFileSink &logFileSink() {
   return *sink;
 }
 
+bool _loggingEnabled = false;
+
 int readLogLevel() {
   return readSetting("LogLevel", LogProblems, LogOff, LogEverything);
 }
@@ -125,7 +127,8 @@ void openLog() {
   // include the host's stderr. That also lets us skip absl::InitializeLog()
   // and absl::AddLogSink(): both keep allocations for the life of the
   // process, which would leak each time this library is unloaded.
-  if (logLevel != LogOff) {
+  _loggingEnabled = (logLevel != LogOff);
+  if (_loggingEnabled) {
 #ifdef WIN32
     FILE *file = _wfsopen(L"wbtrv32.log", L"ab", _SH_DENYWR);
 #else
@@ -145,6 +148,32 @@ void openLog() {
   absl::SetGlobalVLogLevel(logLevel >= LogEverything ? 1 : 0);
 }
 
-void closeLog() { logFileSink().close(); }
+void closeLog() {
+  _loggingEnabled = false;
+  logFileSink().close();
+}
+
+void logConversion(const std::string &fileName, const std::string &backupName,
+                   unsigned int recordCount, const std::string &warning) {
+  if (!warning.empty()) {
+    WBTRV32_LOG(absl::LogSeverity::kWarning)
+        << "[" << fileName << "]: converted in place to SQLite (" << recordCount
+        << " records, backup " << backupName << "); " << warning;
+    return;
+  }
+  if (!_loggingEnabled) {
+    return;
+  }
+  const absl::LogSeverityAtLeast previous = absl::MinLogLevel();
+  if (previous > absl::LogSeverityAtLeast::kInfo) {
+    absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfo);
+  }
+  WBTRV32_LOG(absl::LogSeverity::kInfo)
+      << "[" << fileName << "]: converted in place to SQLite (" << recordCount
+      << " records, backup " << backupName << ")";
+  if (previous > absl::LogSeverityAtLeast::kInfo) {
+    absl::SetMinLogLevel(previous);
+  }
+}
 
 }  // namespace wbtrv32

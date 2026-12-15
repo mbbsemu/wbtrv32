@@ -3,6 +3,8 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
 
 #include "ErrorCode.h"
 #include "OpenMode.h"
@@ -12,53 +14,29 @@
 #include "Text.h"
 
 namespace btrieve {
-// The folder beside datPath that converted databases are moved into and
-// conversions are logged in: "CONVERTED DATABASES" on Windows, ".converted"
-// elsewhere.
-std::filesystem::path archiveFolder(const std::filesystem::path &datPath);
-
-// Moves dbPath (with its WAL files) into a dated folder under
-// "CONVERTED DATABASES" beside datPath and logs it with reason. Returns where
-// it went, or an empty path if it could not be moved (it is then left alone).
-std::filesystem::path retireDatabase(const std::filesystem::path &datPath,
-                                     const std::filesystem::path &dbPath,
-                                     const std::string &reason);
-
-// Puts a small text file at datPath for a database made by Create. Modules
-// commonly decide whether a Btrieve file exists by looking for its .DAT, so
-// without one they would create it again on every start.
-void writeDatPlaceholder(const std::filesystem::path &datPath,
-                         const std::filesystem::path &dbPath);
-
-// Where a Btrieve file's data lives once converted. NAME.DAT keeps the NAME.db
-// it always had (and NAME.db names itself); any other extension gets
-// NAME.EXT.db, so files that differ only in extension (a .MST master copy
-// beside its .DAT, say) never share one database.
-std::filesystem::path sqlPathFor(const std::filesystem::path &btrieveFile,
-                                 const std::wstring &sqlExtension);
-
-// Size, last write time and contents hash of a file, for
-// SqlDatabase::setSourceFingerprint.
-std::optional<SourceFingerprint> sourceFingerprint(
-    const std::filesystem::path &datPath);
+// Where the original Btrieve file is backed up when converted in place:
+// <filename>.<ext>.btrieve (e.g. USERS.DAT -> USERS.DAT.btrieve).
+std::filesystem::path backupPathFor(const std::filesystem::path &btrieveFile);
 
 // Implements the Btrieve Driver functionality, e.g. querying and iterating
 // through records.
 class BtrieveDriver {
  public:
-  // With trackSourceFile_, a .DB remembers the .DAT it was converted from, and
-  // a different .DAT put in its place later (a module upgrade, a restore) is
-  // converted afresh after the old .DB is moved aside into
-  // "CONVERTED DATABASES". Turn it off when something else keeps writing the
-  // .DAT, as stock Btrieve does under the parity shim.
-  BtrieveDriver(std::unique_ptr<SqlDatabase> sqlDatabase_,
-                bool trackSourceFile_ = true)
-      : sqlDatabase(std::move(sqlDatabase_)),
-        trackSourceFile(trackSourceFile_) {}
+  struct ConversionInfo {
+    std::filesystem::path backupPath;
+    unsigned int recordCount = 0;
+    std::string warning;
+  };
+
+  explicit BtrieveDriver(std::unique_ptr<SqlDatabase> sqlDatabase_)
+      : sqlDatabase(std::move(sqlDatabase_)) {}
 
   BtrieveDriver(BtrieveDriver &&driver)
       : sqlDatabase(std::move(driver.sqlDatabase)),
-        trackSourceFile(driver.trackSourceFile) {}
+        previousQuery(std::move(driver.previousQuery)),
+        openedFilename(std::move(driver.openedFilename)),
+        lastConversion(std::move(driver.lastConversion)),
+        activeCursor(std::move(driver.activeCursor)) {}
 
   ~BtrieveDriver();
 
@@ -128,6 +106,11 @@ class BtrieveDriver {
 
   std::basic_string<wchar_t> getOpenedFilename() { return openedFilename; }
 
+  // Set by open() when an existing Btrieve file was converted in place.
+  const std::optional<ConversionInfo> &getLastConversion() const {
+    return lastConversion;
+  }
+
   std::optional<OwnerInfo> getOwner() { return sqlDatabase->getOwner(); }
 
   void setOwner(const std::optional<OwnerInfo> &owner) {
@@ -174,19 +157,12 @@ class BtrieveDriver {
   }
 
  private:
-  BtrieveError refreshFromChangedSource(const wchar_t *fileName,
-                                        const std::filesystem::path &dbPath,
-                                        OpenMode openMode);
-
-  // warning receives anything that didn't add up during the conversion.
-  BtrieveError convert(const wchar_t *fileName,
-                       const std::filesystem::path &dbPath, OpenMode openMode,
-                       std::string &warning);
+  BtrieveError convertInPlace(const wchar_t *fileName, OpenMode openMode);
 
   std::unique_ptr<SqlDatabase> sqlDatabase;
-  bool trackSourceFile;
   std::unique_ptr<Query> previousQuery;
   std::basic_string<wchar_t> openedFilename;
+  std::optional<ConversionInfo> lastConversion;
   // Not owned: each handle owns its Cursor, which may be closed at any time.
   std::weak_ptr<Cursor> activeCursor;
 };

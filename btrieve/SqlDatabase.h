@@ -25,14 +25,6 @@ class RecordLoader {
   virtual void onRecordsComplete() = 0;
 };
 
-// Identifies the Btrieve file a database was converted from, so a different
-// file put in its place later can be recognized.
-struct SourceFingerprint {
-  int64_t size;
-  int64_t modified;
-  int64_t hash;
-};
-
 // A file's owner name (Set Owner) and what it allows without the name: mode 0
 // or 2 nothing, 1 or 3 read-only access. Modes 2 and 3 also ask Btrieve to
 // encrypt the file, which the database isn't.
@@ -54,8 +46,6 @@ class SqlDatabase {
 
   virtual ~SqlDatabase() = default;
 
-  virtual const wchar_t *getFileExtension() = 0;
-
   // Opens a Btrieve database as a sql backed file.
   virtual BtrieveError open(const wchar_t *fileName,
                             OpenMode openMode = OpenMode::Normal) = 0;
@@ -67,12 +57,6 @@ class SqlDatabase {
 
   // Closes an opened database.
   virtual void close() = 0;
-
-  // The fingerprint of the file this database was converted from, if one was
-  // recorded.
-  virtual std::optional<SourceFingerprint> getSourceFingerprint() = 0;
-
-  virtual void setSourceFingerprint(const SourceFingerprint &fingerprint) = 0;
 
   // The file's owner, if it has one.
   virtual std::optional<OwnerInfo> getOwner() = 0;

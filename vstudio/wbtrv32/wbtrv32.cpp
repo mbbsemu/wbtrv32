@@ -175,23 +175,6 @@ static void AddToOpenFiles(BtrieveCommand &command,
   memcpy(command.lpPositionBlock, &guid, sizeof(GUID));
 }
 
-// Whether .DATs are tracked: fingerprinted as the source of their .DB, and
-// written as placeholders by Create. WBTRV32_DAT_TRACKING=0 is set by the
-// parity shim, where stock Btrieve keeps writing the .DATs.
-static bool trackSourceFiles() {
-#ifdef WIN32
-  // the shim sets it with SetEnvironmentVariable, which the CRT's getenv
-  // copy of the environment may not see
-  wchar_t tracking[8];
-  return GetEnvironmentVariableW(L"WBTRV32_DAT_TRACKING", tracking,
-                                 ARRAYSIZE(tracking)) == 0 ||
-         wcscmp(tracking, L"0") != 0;
-#else
-  const char *tracking = getenv("WBTRV32_DAT_TRACKING");
-  return tracking == nullptr || strcmp(tracking, "0");
-#endif  // WIN32
-}
-
 // The directory set with Set Directory (17); empty for the process's own.
 static std::filesystem::path _btrieveDirectory;
 
@@ -295,8 +278,8 @@ static BtrieveError Open(BtrieveCommand &command) {
     return BtrieveError::Success;
   }
 
-  std::shared_ptr<BtrieveDriver> driver = std::make_shared<BtrieveDriver>(
-      std::make_unique<SqliteDatabase>(), trackSourceFiles());
+  std::shared_ptr<BtrieveDriver> driver =
+      std::make_shared<BtrieveDriver>(std::make_unique<SqliteDatabase>());
 
   // Every handle on the file shares this database, so it's opened writable
   // whatever this handle asked for; writes through a read-only handle are
@@ -306,6 +289,13 @@ static BtrieveError Open(BtrieveCommand &command) {
       openMode == OpenMode::ReadOnly ? OpenMode::Normal : openMode);
   if (error != BtrieveError::Success) {
     return error;
+  }
+
+  if (const auto &conversion = driver->getLastConversion()) {
+    wbtrv32::logConversion(
+        btrieve::toStdString(fullPathFileName),
+        btrieve::toStdString(conversion->backupPath.filename()),
+        conversion->recordCount, conversion->warning);
   }
 
   bool ownerRights;
@@ -1532,15 +1522,8 @@ static BtrieveError Create(BtrieveCommand &command) {
                     ARRAYSIZE(fullPathFileName));
   }
 
-  std::filesystem::path dbPath =
-      sqlPathFor(fullPathFileName, sql.getFileExtension());
-
-  // Key number -1 means fail if the file exists. As with stock Btrieve, that
-  // is decided by the .DAT: a .DB left without one belongs to a file that was
-  // deleted (or created before Create wrote placeholders), and is moved aside
-  // below rather than reused.
-  const bool datExists = !inMemory && FileExists(fullPathFileName);
-  if (command.keyNumber == -1 && datExists) {
+  // Key number -1 means fail if the file exists.
+  if (command.keyNumber == -1 && !inMemory && FileExists(fullPathFileName)) {
     return BtrieveError::FileAlreadyExists;
   }
 
@@ -1622,26 +1605,11 @@ static BtrieveError Create(BtrieveCommand &command) {
                            recordType, true, 0);
 
   if (!inMemory) {
-    if (command.keyNumber == -1 && FileExists(toWideString(dbPath).c_str()) &&
-        retireDatabase(fullPathFileName, dbPath,
-                       toStdString(std::filesystem::path(fullPathFileName)
-                                       .filename()) +
-                           " was missing and has been created afresh")
-            .empty()) {
-      return BtrieveError::FileAlreadyExists;
-    }
-
-    sql.create(toWideString(dbPath).c_str(), database);
-
-    // under the parity shim stock Btrieve writes the real .DAT
-    if (trackSourceFiles()) {
-      if (!datExists) {
-        writeDatPlaceholder(fullPathFileName, dbPath);
-      }
-      if (auto source = sourceFingerprint(fullPathFileName)) {
-        sql.setSourceFingerprint(*source);
-      }
-    }
+    std::unique_ptr<RecordLoader> recordLoader =
+        sql.create(fullPathFileName, database);
+    recordLoader->onRecordsComplete();
+    recordLoader.reset();
+    sql.close();
     return BtrieveError::Success;
   }
 

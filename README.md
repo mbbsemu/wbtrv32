@@ -63,9 +63,9 @@ Originally developed as part of [The Major BBS Emulation Project](https://github
 
 ## Usage
 - **First Run Data Conversion**:
-    - The DLL automatically converts existing Btrieve `.DAT` files to a SQLite database on first access.
-    - This process is fast and completely transparent. 
-    - Your original `.DAT` files are left in place and unmodified.
+    - On first access to an existing Btrieve v5/v6 file (e.g., `.DAT`), the DLL detects the Btrieve format and converts it in place to SQLite, keeping the original filename and extension.
+    - A backup copy of the original Btrieve file is saved beside it as `<filename>.<ext>.btrieve` (for example, `USERS.DAT` is backed up to `USERS.DAT.btrieve`).
+    - Subsequent opens detect the SQLite header and open the file directly.
 - **Application Operation**:
     - The application should function normally, with database operations redirected to SQLite.
     - No code changes are required in the application.
@@ -78,7 +78,7 @@ Originally developed as part of [The Major BBS Emulation Project](https://github
 - **Debugging**:
     - On Windows, `DebugAttach=1` under `[wbtrv32]` in `wbtrv32.ini`, or the `WBTRV32_DEBUGATTACH=1` environment variable, pops up a message box when the DLL loads, so you can attach a debugger before it does anything else.
 - **Creating Databases from Description Files**:
-    - `create_database` is the equivalent of `butil -create`: it reads a Btrieve [description file](https://docs.actian.com/psql/psqlv13/index.html#page/advops%2Fdescfile.htm) (`.BCR`) and issues a Btrieve Create through wbtrv32, producing an empty `.db` database.
+    - `create_database` is the equivalent of `butil -create`: it reads a Btrieve [description file](https://docs.actian.com/psql/psqlv13/index.html#page/advops%2Fdescfile.htm) (`.BCR`) and issues a Btrieve Create through wbtrv32, producing an empty SQLite database directly at `<outputFile>`.
     - ```
       bazel build //util:create_database
       bazel-bin/util/create_database [--overwrite] <outputFile> <descriptionFile>

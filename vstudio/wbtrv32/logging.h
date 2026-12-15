@@ -1,6 +1,8 @@
 #ifndef __LOGGING_H_
 #define __LOGGING_H_
 
+#include <string>
+
 #include "absl/base/log_severity.h"
 #include "absl/log/log.h"
 #include "absl/log/log_sink.h"
@@ -13,6 +15,11 @@ absl::LogSink &logSink();
 void openLog();
 
 void closeLog();
+
+// Logs an in-place Btrieve-to-SQLite conversion to wbtrv32.log whenever
+// logging is enabled (even at the default LogProblems level).
+void logConversion(const std::string &fileName, const std::string &backupName,
+                   unsigned int recordCount, const std::string &warning);
 }  // namespace wbtrv32
 
 // Abseil's LOG and VLOG, sent to logSink() alone: see openLog().
